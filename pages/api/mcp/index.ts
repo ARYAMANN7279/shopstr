@@ -163,7 +163,12 @@ function registerPurchaseTools(
           address: z.string().describe("Street address"),
           unit: z.string().optional().describe("Apartment/unit number"),
           city: z.string().describe("City"),
-          postalCode: z.string().describe("Postal/ZIP code"),
+          postalCode: z
+            .string()
+            .optional()
+            .describe(
+              "Postal/ZIP code, can be left out where the destination has none"
+            ),
           stateProvince: z.string().describe("State or province"),
           country: z.string().describe("Country"),
         })

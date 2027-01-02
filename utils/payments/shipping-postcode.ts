@@ -1,7 +1,7 @@
 // Destinations listed by the UPU as having no postcode requirement.
 // https://www.upu.int/UPU/media/upu/documents/PostCode/General-Addressing-Issues.pdf#page=4
 // Names as public/locationSelection.json spells them.
-const OPTIONAL_POSTCODE_DESTINATIONS = new Set([
+export const OPTIONAL_POSTCODE_DESTINATIONS = new Set([
   "angola",
   "antigua & barbuda",
   "aruba",
@@ -40,6 +40,7 @@ const OPTIONAL_POSTCODE_DESTINATIONS = new Set([
   "sierra leone",
   "solomon islands",
   "somalia",
+  "st eustatius",
   "st maarten",
   "suriname",
   "syria",

@@ -297,6 +297,36 @@ describe("ZapsnagButton Component", () => {
     expect(confirmBtn).not.toBeDisabled();
   });
 
+  test.each([
+    ["Jamaica", "", false],
+    ["United States of America", "", true],
+  ])(
+    "confirm button with country %s and postcode %j is disabled: %s",
+    (country, zip, disabled) => {
+      renderComponent();
+      fireEvent.click(screen.getByText(/Zap to Buy/i));
+
+      fireEvent.change(screen.getByLabelText("Full Name"), {
+        target: { value: "User" },
+      });
+      fireEvent.change(screen.getByLabelText("Street Address"), {
+        target: { value: "123 St" },
+      });
+      fireEvent.change(screen.getByLabelText("City"), {
+        target: { value: "City" },
+      });
+      fireEvent.change(screen.getByLabelText("Postal / Zip Code"), {
+        target: { value: zip },
+      });
+      fireEvent.change(screen.getByLabelText("Country"), {
+        target: { value: country },
+      });
+
+      const confirmBtn = screen.getByText("Confirm & Zap").closest("button");
+      expect(confirmBtn?.disabled).toBe(disabled);
+    }
+  );
+
   test("shows alert if user is not logged in", () => {
     renderComponent({
       signerContext: { isLoggedIn: false, signer: null, pubkey: null },

@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import type { ApiKeyRecord } from "@/utils/mcp/auth";
+import type { ZodTypeAny } from "zod";
 
 const extractBearerTokenMock = jest.fn();
 const validateApiKeyMock = jest.fn();
@@ -1177,6 +1178,27 @@ describe("registerPurchaseTools: in-process order tools", () => {
   });
 
   describe("create_order", () => {
+    it("accepts a shipping address without postalCode", async () => {
+      await initializeSession();
+      const call = fakeServer.tool.mock.calls.find(
+        (c) => c[0] === "create_order"
+      );
+      const schema = call?.[2] as { shippingAddress: ZodTypeAny };
+      const address = {
+        name: "Buyer",
+        address: "1 Main St",
+        city: "Kingston",
+        stateProvince: "Kingston",
+        country: "Jamaica",
+      };
+
+      expect(schema.shippingAddress.safeParse(address).success).toBe(true);
+      expect(
+        schema.shippingAddress.safeParse({ ...address, postalCode: "JMAKN01" })
+          .success
+      ).toBe(true);
+    });
+
     it("returns permissionError without calling the order API when apiKey.permissions is 'read'", async () => {
       validateApiKeyMock.mockResolvedValueOnce(
         makeApiKey({ permissions: "read" })

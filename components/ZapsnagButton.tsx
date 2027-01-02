@@ -26,6 +26,10 @@ import {
 import { generateSecretKey, getPublicKey } from "nostr-tools";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
+import {
+  hasValidShippingPostcode,
+  isShippingPostcodeRequired,
+} from "@/utils/payments/shipping-postcode";
 import { registerOrderParticipantsOnServer } from "@/utils/db/order-participants-client";
 import {
   validateZapReceipt,
@@ -370,7 +374,7 @@ export default function ZapsnagButton({ product }: { product: ProductData }) {
     shippingInfo.name &&
     shippingInfo.address &&
     shippingInfo.city &&
-    shippingInfo.zip &&
+    hasValidShippingPostcode(shippingInfo.country, shippingInfo.zip) &&
     shippingInfo.country;
 
   // Inventory Logic
@@ -464,7 +468,7 @@ export default function ZapsnagButton({ product }: { product: ProductData }) {
                   onValueChange={(v) =>
                     setShippingInfo({ ...shippingInfo, zip: v })
                   }
-                  isRequired
+                  isRequired={isShippingPostcodeRequired(shippingInfo.country)}
                 />
                 <Input
                   label="Country"
