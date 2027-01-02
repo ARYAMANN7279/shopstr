@@ -151,6 +151,8 @@ import {
   STORAGE_KEYS,
   STORAGE_KEY_PREFIXES,
 } from "@/utils/storage";
+import RestrictedMedia from "@/components/age-restriction/restricted-media";
+import { getListingAgeThreshold } from "@/utils/age-restriction";
 import {
   CART_LISTINGS_CHANGED,
   type CartListingUpdate,
@@ -333,6 +335,9 @@ export default function CartInvoiceCard({
         const cartItems = products.map((p: any) => ({
           title: p.title || p.productName,
           image: p.images?.[0] || "",
+          ageRestriction: getListingAgeThreshold(p),
+          contentWarning: p.contentWarning,
+          pubkey: p.pubkey,
           amount: String(currentProductTotalsInSats[p.id] || 0),
           currency: "sats",
           quantity: quantities[p.id] || 1,
@@ -637,7 +642,7 @@ export default function CartInvoiceCard({
       messageOptions = {
         isOrder: true,
         type: 4,
-        orderAmount: messageAmount ? messageAmount : totalCost,
+        orderAmount: messageAmount,
         orderId,
         productData: product,
         quantity,
@@ -662,7 +667,7 @@ export default function CartInvoiceCard({
       messageOptions = {
         isOrder: true,
         type: 1,
-        orderAmount: messageAmount ? messageAmount : totalCost,
+        orderAmount: messageAmount,
         orderId,
         productData: product,
         quantity,
@@ -2023,6 +2028,7 @@ export default function CartInvoiceCard({
             message: additionalMessage,
             product,
             orderId,
+            messageAmount: tokenAmount,
             keys: orderKeys,
             donationAmountValue: donationAmount,
             donationPercentageValue: donationPercentage,
@@ -2052,6 +2058,7 @@ export default function CartInvoiceCard({
           message: contactMessage,
           product,
           orderId,
+          messageAmount: tokenAmount,
           keys: orderKeys,
           address,
           donationAmountValue: donationAmount,
@@ -2073,6 +2080,7 @@ export default function CartInvoiceCard({
             product,
             isReceipt: true,
             orderId,
+            messageAmount: tokenAmount,
             keys: orderKeys,
             address,
             donationAmountValue: donationAmount,
@@ -2104,6 +2112,7 @@ export default function CartInvoiceCard({
             product,
             isReceipt: true,
             orderId,
+            messageAmount: tokenAmount,
             keys: orderKeys,
             pickup: pickupLocation,
             donationAmountValue: donationAmount,
@@ -2122,6 +2131,7 @@ export default function CartInvoiceCard({
           product,
           isReceipt: true,
           orderId,
+          messageAmount: tokenAmount,
           keys: orderKeys,
           address,
           pickup: pickupLocation,
@@ -2777,11 +2787,13 @@ export default function CartInvoiceCard({
               <div className="mb-6 space-y-4">
                 {products.map((product) => (
                   <div key={product.id} className="flex items-center space-x-4">
-                    <Image
-                      src={product.images[0]}
-                      alt={product.title}
-                      className="h-16 w-16 rounded-lg object-cover"
-                    />
+                    <RestrictedMedia product={product}>
+                      <Image
+                        src={product.images[0]}
+                        alt={product.title}
+                        className="h-16 w-16 rounded-lg object-cover"
+                      />
+                    </RestrictedMedia>
                     <div className="flex-1">
                       <h3 className="font-medium">{product.title}</h3>
                       {product.selectedSize && (
@@ -3018,11 +3030,13 @@ export default function CartInvoiceCard({
             <div className="mb-6 space-y-4">
               {products.map((product) => (
                 <div key={product.id} className="flex items-center space-x-4">
-                  <Image
-                    src={product.images[0]}
-                    alt={product.title}
-                    className="h-16 w-16 rounded-lg object-cover"
-                  />
+                  <RestrictedMedia product={product}>
+                    <Image
+                      src={product.images[0]}
+                      alt={product.title}
+                      className="h-16 w-16 rounded-lg object-cover"
+                    />
+                  </RestrictedMedia>
                   <div className="flex-1">
                     <h3 className="font-medium">{product.title}</h3>
                     {product.selectedSize && (

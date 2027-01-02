@@ -83,6 +83,10 @@ jest.mock("@/mcp/tools/purchase-tools", () => ({
   updateMcpOrderAddress: jest.fn(),
 }));
 
+jest.mock("@/utils/mcp/wallet-key", () => ({
+  getStoredCashuPrivkey: jest.fn(),
+}));
+
 jest.mock("@/utils/mcp/agent-cashu-wallet", () => ({
   ...jest.requireActual("@/utils/mcp/agent-cashu-wallet"),
   getAgentWalletBalance: jest.fn(),
@@ -107,6 +111,11 @@ jest.mock("dns", () => ({
 
 jest.mock("dns/promises", () => ({
   lookup: (...args: unknown[]) => mockDnsPromisesLookup(...args),
+}));
+
+const invokeDiscountCodesMock = jest.fn();
+jest.mock("@/utils/mcp/internal-api", () => ({
+  invokeDiscountCodes: (...args: unknown[]) => invokeDiscountCodesMock(...args),
 }));
 
 type ToolResult = {
@@ -314,6 +323,7 @@ beforeEach(() => {
     { family: 4, address: "93.184.216.34" },
   ]);
   global.fetch = jest.fn() as any;
+  invokeDiscountCodesMock.mockReset();
 });
 
 describe("registerWriteTools — (core listing & shop lifecycle)", () => {
@@ -1331,6 +1341,43 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       );
     });
 
+    it("drops a carried-over Gamma stock tag when updating quantity, and keeps it otherwise", async () => {
+      for (const [oldStock, newQuantity] of [
+        ["0", "10"],
+        ["50", "2"],
+      ]) {
+        jest.mocked(signAndPublishEvent).mockClear();
+        jest.mocked(fetchProductByDTagAndPubkey).mockResolvedValueOnce({
+          ...listing,
+          tags: [...listing.tags, ["stock", oldStock]],
+        } as never);
+        const result = await getCallback()({
+          dTag: "milk",
+          quantity: newQuantity,
+        });
+        expect(textPayload(result).updated).toBe(true);
+        const template = jest.mocked(signAndPublishEvent).mock.calls[0]![1] as {
+          tags: string[][];
+        };
+        expect(template.tags.some(([name]) => name === "stock")).toBe(false);
+        expect(template.tags).toEqual(
+          expect.arrayContaining([["quantity", newQuantity]])
+        );
+      }
+
+      jest.mocked(signAndPublishEvent).mockClear();
+      jest.mocked(fetchProductByDTagAndPubkey).mockResolvedValueOnce({
+        ...listing,
+        tags: [...listing.tags, ["stock", "5"]],
+      } as never);
+      await getCallback()({ dTag: "milk", price: "15" });
+      const unchangedStockTemplate = jest.mocked(signAndPublishEvent).mock
+        .calls[0]![1] as { tags: string[][] };
+      expect(unchangedStockTemplate.tags).toEqual(
+        expect.arrayContaining([["stock", "5"]])
+      );
+    });
+
     it("refuses a d-tag it cannot find, without publishing", async () => {
       jest.mocked(fetchProductByDTagAndPubkey).mockResolvedValueOnce(null);
 
@@ -1339,6 +1386,63 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       expect(result.isError).toBe(true);
       expect(textPayload(result).error).toBe("Listing not found");
       expect(signAndPublishEvent).not.toHaveBeenCalled();
+    });
+
+    it("keeps other content warnings when updating an age-restricted listing", async () => {
+      const template = await publishedUpdate(
+        { price: "15", ageRestriction: 21 },
+        [
+          ...listing.tags,
+          ["content-warning", "age-restricted"],
+          ["content-warning", "weapons"],
+          ["L", "content-warning"],
+          ["l", "weapons", "content-warning"],
+          ["age-restriction", "21"],
+        ]
+      );
+
+      expect(template.tags).toEqual(
+        expect.arrayContaining([
+          ["content-warning", "age-restricted"],
+          ["content-warning", "weapons"],
+          ["L", "content-warning"],
+          ["l", "weapons", "content-warning"],
+          ["age-restriction", "21"],
+        ])
+      );
+    });
+
+    it("clears a 21+ l content-warning label when ageRestriction is null", async () => {
+      const template = await publishedUpdate({ ageRestriction: null }, [
+        ...listing.tags,
+        ["L", "content-warning"],
+        ["l", "21", "content-warning"],
+      ]);
+
+      expect(template.tags).not.toEqual(
+        expect.arrayContaining([["l", "21", "content-warning"]])
+      );
+      expect(parseProductEvent(template).ageRestriction).toBeUndefined();
+    });
+
+    it("replaces a 21+ l content-warning label when switching to 18+", async () => {
+      const template = await publishedUpdate({ ageRestriction: 18 }, [
+        ...listing.tags,
+        ["l", "21", "content-warning"],
+        ["content-warning", "weapons"],
+      ]);
+
+      expect(template.tags).not.toEqual(
+        expect.arrayContaining([["l", "21", "content-warning"]])
+      );
+      expect(template.tags).toEqual(
+        expect.arrayContaining([
+          ["content-warning", "age-restricted"],
+          ["content-warning", "weapons"],
+          ["age-restriction", "18"],
+        ])
+      );
+      expect(parseProductEvent(template).ageRestriction).toBe(18);
     });
 
     it("always includes the d tag even when no other fields are provided", async () => {
@@ -4089,7 +4193,7 @@ describe("registerWriteTools — (discount codes)", () => {
       status: overrides.status ?? 200,
       json: jest.fn().mockResolvedValue(body),
     };
-    jest.mocked(global.fetch as jest.Mock).mockResolvedValue(response as any);
+    invokeDiscountCodesMock.mockResolvedValue(response as any);
     return response;
   }
 
@@ -4135,22 +4239,22 @@ describe("registerWriteTools — (discount codes)", () => {
         expiration: 2_000_000_000,
       });
 
-      expect(global.fetch).toHaveBeenCalledWith(
-        "http://localhost:5000/api/db/discount-codes",
+      expect(invokeDiscountCodesMock).toHaveBeenCalledWith(
         expect.objectContaining({
           method: "POST",
+          path: "/api/db/discount-codes",
           headers: expect.objectContaining({
             "Content-Type": "application/json",
           }),
-          body: JSON.stringify({
+          body: {
             code: "SUMMER20",
             pubkey: TEST_PUBKEY,
             discountPercentage: 20,
             expiration: 2_000_000_000,
-          }),
+          },
         })
       );
-      const [, init] = jest.mocked(global.fetch as jest.Mock).mock.calls[0]!;
+      const [init] = invokeDiscountCodesMock.mock.calls[0]!;
       const signedEvent = JSON.parse(init.headers["x-signed-event"]);
       expect(signedEvent.tags).toEqual(
         expect.arrayContaining([
@@ -4176,7 +4280,7 @@ describe("registerWriteTools — (discount codes)", () => {
 
       await tool({ code: "SUMMER20", discountPercentage: 20 });
 
-      const [, init] = jest.mocked(global.fetch as jest.Mock).mock.calls[0]!;
+      const [init] = invokeDiscountCodesMock.mock.calls[0]!;
       const signedEvent = JSON.parse(init.headers["x-signed-event"]);
       expect(
         signedEvent.tags.some((t: string[]) => t[0] === "expiration")
@@ -4199,9 +4303,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("returns errorResponse when fetch throws", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce(new Error("network down"));
+      invokeDiscountCodesMock.mockRejectedValueOnce(new Error("network down"));
       const tool = getCallback();
 
       const result = await tool({ code: "SUMMER20", discountPercentage: 20 });
@@ -4211,9 +4313,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("falls back to 'Unknown error' when a non-Error value is thrown", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce("raw failure");
+      invokeDiscountCodesMock.mockRejectedValueOnce("raw failure");
       const tool = getCallback();
 
       const result = await tool({ code: "SUMMER20", discountPercentage: 20 });
@@ -4245,14 +4345,14 @@ describe("registerWriteTools — (discount codes)", () => {
 
       const result = await tool({ code: "SUMMER20" });
 
-      expect(global.fetch).toHaveBeenCalledWith(
-        "http://localhost:5000/api/db/discount-codes",
+      expect(invokeDiscountCodesMock).toHaveBeenCalledWith(
         expect.objectContaining({
           method: "DELETE",
-          body: JSON.stringify({ code: "SUMMER20", pubkey: TEST_PUBKEY }),
+          path: "/api/db/discount-codes",
+          body: { code: "SUMMER20", pubkey: TEST_PUBKEY },
         })
       );
-      const [, init] = jest.mocked(global.fetch as jest.Mock).mock.calls[0]!;
+      const [init] = invokeDiscountCodesMock.mock.calls[0]!;
       const signedEvent = JSON.parse(init.headers["x-signed-event"]);
       expect(signedEvent.tags).toEqual(
         expect.arrayContaining([
@@ -4280,9 +4380,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("returns errorResponse when fetch throws", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce(new Error("network down"));
+      invokeDiscountCodesMock.mockRejectedValueOnce(new Error("network down"));
       const tool = getCallback();
 
       const result = await tool({ code: "SUMMER20" });
@@ -4292,9 +4390,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("falls back to 'Unknown error' when a non-Error value is thrown", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce("raw failure");
+      invokeDiscountCodesMock.mockRejectedValueOnce("raw failure");
       const tool = getCallback();
 
       const result = await tool({ code: "SUMMER20" });
@@ -4326,15 +4422,16 @@ describe("registerWriteTools — (discount codes)", () => {
 
       await tool({});
 
-      expect(global.fetch).toHaveBeenCalledWith(
-        `http://localhost:5000/api/db/discount-codes?pubkey=${TEST_PUBKEY}`,
+      expect(invokeDiscountCodesMock).toHaveBeenCalledWith(
         expect.objectContaining({
+          method: "GET",
+          path: `/api/db/discount-codes?pubkey=${TEST_PUBKEY}`,
           headers: expect.objectContaining({
             "x-signed-event": expect.any(String),
           }),
         })
       );
-      const [, init] = jest.mocked(global.fetch as jest.Mock).mock.calls[0]!;
+      const [init] = invokeDiscountCodesMock.mock.calls[0]!;
       const signedEvent = JSON.parse(init.headers["x-signed-event"]);
       expect(signedEvent.tags).toEqual(
         expect.arrayContaining([
@@ -4370,9 +4467,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("returns errorResponse when fetch throws", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce(new Error("network down"));
+      invokeDiscountCodesMock.mockRejectedValueOnce(new Error("network down"));
       const tool = getCallback();
 
       const result = await tool({});
@@ -4382,9 +4477,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("falls back to 'Unknown error' when a non-Error value is thrown", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce("raw failure");
+      invokeDiscountCodesMock.mockRejectedValueOnce("raw failure");
       const tool = getCallback();
 
       const result = await tool({});

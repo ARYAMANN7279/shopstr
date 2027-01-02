@@ -24,12 +24,23 @@ import { v4 as uuidv4 } from "uuid";
 import { registerTool } from "./register-tool";
 import { SHIPPING_OPTIONS } from "@/utils/parsers/product-tag-helpers";
 import {
+  ageRestrictionTags,
+  isAgeRelatedContentWarningTag,
+} from "@/utils/parsers/canonical-product-parser";
+import {
   checkCustomDomainDns,
-  CUSTOM_DOMAIN_CNAME_TARGET,
-  CUSTOM_DOMAIN_KNOWN_IPS,
+  getCustomDomainCnameTarget,
+  getCustomDomainKnownIps,
   customDomainOwnershipRecord,
   hasCustomDomainOwnershipRecord,
 } from "@/utils/storefront-domain-dns";
+import { invokeDiscountCodes } from "@/utils/mcp/internal-api";
+import { isVercelCustomDomainProvider } from "@/utils/hosting";
+import {
+  attachCustomDomainToProvider,
+  detachCustomDomainFromProvider,
+  refreshCustomDomainStatus,
+} from "@/utils/custom-domain-service";
 import { normalizeCustomDomain } from "@/utils/storefront-domains";
 import {
   DEFAULT_BLOSSOM_SERVER_URL,
@@ -56,6 +67,8 @@ import {
   payInvoiceFromAgentWallet,
   receiveAgentCashuToken,
 } from "@/utils/mcp/agent-cashu-wallet";
+import { getStoredCashuPrivkey } from "@/utils/mcp/wallet-key";
+import { buildWalletConfigV1 } from "@/utils/cashu/wallet-config";
 
 function noSignerError() {
   return {
@@ -340,7 +353,6 @@ function parseProfileContent(event?: NostrEvent | null): Record<string, any> {
 }
 
 export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
-  const baseUrl = `http://localhost:${process.env.PORT || 5000}`;
   const context = { apiKeyId: apiKey.id, pubkey: apiKey.pubkey };
   const reg = (
     name: string,
@@ -1004,6 +1016,12 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .describe(
           "Available subscription intervals (e.g. ['weekly', 'biweekly', 'monthly'])"
         ),
+      ageRestriction: z
+        .union([z.literal(18), z.literal(21)])
+        .optional()
+        .describe(
+          "Mark the listing as age-restricted. Writes NIP-36 content-warning plus ['age-restriction','18'] or ['age-restriction','21']."
+        ),
     },
     async (params) => {
       const startTime = Date.now();
@@ -1130,6 +1148,10 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             "subscription_frequency",
             ...params.subscriptionFrequencies,
           ]);
+        }
+
+        if (params.ageRestriction === 18 || params.ageRestriction === 21) {
+          tags.push(...ageRestrictionTags(params.ageRestriction));
         }
 
         const created_at = Math.floor(Date.now() / 1000);
@@ -1270,6 +1292,12 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .array(z.string())
         .optional()
         .describe("Updated subscription interval options"),
+      ageRestriction: z
+        .union([z.literal(18), z.literal(21), z.null()])
+        .optional()
+        .describe(
+          "Set 18 or 21 to mark the listing age-restricted, or null to clear the age-restriction tags. Omit to keep the current value."
+        ),
     },
     async (params) => {
       const startTime = Date.now();
@@ -1420,10 +1448,20 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           ]);
         }
 
+        if (params.ageRestriction === 18 || params.ageRestriction === 21) {
+          tags.push(...ageRestrictionTags(params.ageRestriction));
+        }
+
         const created_at = Math.floor(Date.now() / 1000);
         tags.push(["published_at", String(created_at)]);
 
         const replaced = new Set(tags.map((tag) => tag[0]));
+        if (params.ageRestriction !== undefined) {
+          replaced.add("age-restriction");
+          // Writing a new age-restricted content-warning must not drop other
+          // warnings such as ["content-warning","weapons"].
+          replaced.delete("content-warning");
+        }
         // an empty list clears the field, so it replaces the old tags too
         const lists: [unknown, string][] = [
           [params.images, "image"],
@@ -1445,7 +1483,16 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         if (params.subscriptionEnabled !== undefined) {
           replaced.add("subscription_enabled");
         }
-        tags.push(...carryOverTags(existing.tags, replaced));
+        if (params.quantity) {
+          replaced.add("stock");
+        }
+        tags.push(
+          ...carryOverTags(existing.tags, replaced).filter((tag) =>
+            params.ageRestriction === undefined
+              ? true
+              : !isAgeRelatedContentWarningTag(tag)
+          )
+        );
 
         const eventTemplate: EventTemplate = {
           created_at,
@@ -2886,18 +2933,19 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             })
           )
         );
-        const res = await fetch(`${baseUrl}/api/db/discount-codes`, {
+        const res = await invokeDiscountCodes({
           method: "POST",
+          path: "/api/db/discount-codes",
           headers: {
             "Content-Type": "application/json",
             [SIGNED_EVENT_HEADER]: JSON.stringify(signedEvent),
           },
-          body: JSON.stringify({
+          body: {
             code: params.code,
             pubkey,
             discountPercentage: params.discountPercentage,
             expiration: params.expiration,
-          }),
+          },
         });
         const data = await res.json();
         if (!res.ok) {
@@ -2947,13 +2995,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             })
           )
         );
-        const res = await fetch(`${baseUrl}/api/db/discount-codes`, {
+        const res = await invokeDiscountCodes({
           method: "DELETE",
+          path: "/api/db/discount-codes",
           headers: {
             "Content-Type": "application/json",
             [SIGNED_EVENT_HEADER]: JSON.stringify(signedEvent),
           },
-          body: JSON.stringify({ code: params.code, pubkey }),
+          body: { code: params.code, pubkey },
         });
         const data = await res.json();
         if (!res.ok) {
@@ -2991,14 +3040,13 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             buildDiscountCodesListProof(pubkey)
           )
         );
-        const res = await fetch(
-          `${baseUrl}/api/db/discount-codes?pubkey=${pubkey}`,
-          {
-            headers: {
-              [SIGNED_EVENT_HEADER]: JSON.stringify(signedEvent),
-            },
-          }
-        );
+        const res = await invokeDiscountCodes({
+          method: "GET",
+          path: `/api/db/discount-codes?pubkey=${pubkey}`,
+          headers: {
+            [SIGNED_EVENT_HEADER]: JSON.stringify(signedEvent),
+          },
+        });
         const data = await res.json();
         return successResponse(
           {
@@ -3085,10 +3133,13 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
       try {
         const pubkey = signer.getPubKey();
-        const mintTags = params.mints.map((m: string) => ["mint", m]);
+        const cashuPrivkey = await getStoredCashuPrivkey(signer);
+        const walletConfig = cashuPrivkey
+          ? buildWalletConfigV1(cashuPrivkey, params.mints)
+          : params.mints.map((m: string) => ["mint", m]);
         const encryptedContent = signer.encrypt(
           pubkey,
-          JSON.stringify(mintTags)
+          JSON.stringify(walletConfig)
         );
 
         const relays = withBlastr(getDefaultRelays());
@@ -3193,9 +3244,12 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         if (params.action === "remove") {
           const pool = await getDbPool();
+          const removing =
+            normalizeCustomDomain(params.domain) ?? params.domain;
+          await detachCustomDomainFromProvider(removing);
           await pool.query(
             `DELETE FROM custom_domains WHERE pubkey = $1 AND domain = $2`,
-            [pubkey, normalizeCustomDomain(params.domain) ?? params.domain]
+            [pubkey, removing]
           );
           return successResponse(
             { domain: params.domain, removed: true },
@@ -3226,7 +3280,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             ...(dnsOk
               ? []
               : [
-                  `Please add a CNAME record pointing ${domain} to ${CUSTOM_DOMAIN_CNAME_TARGET}, or an A record pointing to ${CUSTOM_DOMAIN_KNOWN_IPS[0]}.`,
+                  `Please add a CNAME record pointing ${domain} to ${getCustomDomainCnameTarget()}, or an A record pointing to ${getCustomDomainKnownIps()[0]}.`,
                 ]),
             ...(ownershipOk
               ? []
@@ -3255,11 +3309,64 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           );
         }
 
+        if (params.action === "register" && isVercelCustomDomainProvider()) {
+          const pool = await getDbPool();
+          const slugResult = await pool.query(
+            "SELECT slug FROM shop_slugs WHERE pubkey = $1",
+            [pubkey]
+          );
+          const shopSlug: string | undefined = slugResult.rows[0]?.slug;
+          if (!shopSlug) {
+            return errorResponse(
+              "No shop slug",
+              "Set up a shop slug with register_shop_slug before registering a custom domain.",
+              startTime
+            );
+          }
+          await pool.query(
+            `INSERT INTO custom_domains (pubkey, domain, shop_slug, verified, status)
+             VALUES ($1, $2, $3, FALSE, 'pending')
+             ON CONFLICT (pubkey) DO UPDATE
+               SET domain = EXCLUDED.domain,
+                   shop_slug = EXCLUDED.shop_slug,
+                   verified = FALSE,
+                   status = 'pending',
+                   updated_at = NOW()`,
+            [pubkey, domain, shopSlug]
+          );
+          const attached = await attachCustomDomainToProvider(pubkey, domain);
+          return successResponse(
+            {
+              domain,
+              shopSlug,
+              registered: true,
+              status: attached.status,
+              records: attached.dnsRecords,
+              error: attached.lastError,
+            },
+            startTime
+          );
+        }
+
+        if (params.action === "verify" && isVercelCustomDomainProvider()) {
+          const refreshed = await refreshCustomDomainStatus(pubkey, domain);
+          return successResponse(
+            {
+              domain,
+              status: refreshed.status,
+              verified: refreshed.verified,
+              records: refreshed.dnsRecords,
+              error: refreshed.lastError,
+            },
+            startTime
+          );
+        }
+
         if (params.action === "register") {
           if (!dnsOk) {
             return errorResponse(
               "DNS verification failed",
-              `Domain ${domain} does not point to ${CUSTOM_DOMAIN_CNAME_TARGET}. Please configure your DNS first.`,
+              `Domain ${domain} does not point to ${getCustomDomainCnameTarget()}. Please configure your DNS first.`,
               startTime
             );
           }
